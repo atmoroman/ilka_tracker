@@ -1,7 +1,0 @@
-earthengine-api>=0.1.390
-geemap>=0.32
-openeo>=0.30
-rasterio
-scipy
-numpy
-shapely

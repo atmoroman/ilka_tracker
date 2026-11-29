@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CampRadar</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<style>
+  :root { --surface: #fcfcfb; --ink: #0b0b0b; --ink2: #52514e; --muted: #6f6d67; --grid: #e1e0d9; --series: #2a78d6; --band: #eef3fa; }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: grid; grid-template-columns: 1fr 400px; font: 14px/1.45 system-ui, sans-serif; color: var(--ink); background: var(--surface); }
+  #map { height: 100%; background: #ddd; }
+  aside { overflow: auto; padding: 16px 20px 24px; border-left: 1px solid var(--grid); }
+  h1 { font-size: 20px; margin: 0; }
+  h2 { font-size: 15px; margin: 20px 0 6px; }
+  p { margin: 4px 0; color: var(--ink2); }
+  .notice { margin: 10px 0; padding: 8px 10px; border: 1px solid #b58900; background: #fff8e1; color: var(--ink); border-radius: 4px; }
+  fieldset { border: 0; padding: 0; margin: 10px 0 0; display: flex; gap: 16px; align-items: center; }
+  legend { float: left; margin-right: 12px; color: var(--ink2); padding: 0; }
+  ol { list-style: none; padding: 0; margin: 0; }
+  li button { width: 100%; text-align: left; font: inherit; color: inherit; background: none; border: 0; border-bottom: 1px solid var(--grid); padding: 8px 4px; cursor: pointer; }
+  li button:hover, li button[aria-pressed=true] { background: var(--band); }
+  :focus-visible { outline: 2px solid var(--series); outline-offset: -2px; }
+  li small { display: block; color: var(--ink2); }
+  #detail svg { width: 100%; height: auto; display: block; }
+  #detail svg text { font-size: 11px; fill: var(--muted); }
+  .row { display: grid; grid-template-columns: 1fr 110px 72px; gap: 8px; align-items: center; margin: 3px 0; }
+  .bar { height: 8px; background: var(--grid); border-radius: 2px; }
+  .bar i { display: block; height: 100%; background: var(--series); border-radius: 2px 4px 4px 2px; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  table { border-collapse: collapse; width: 100%; } td, th { text-align: left; padding: 2px 4px; border-bottom: 1px solid var(--grid); }
+  .tag { background: none; border: 0; box-shadow: none; color: #fff; font-weight: 700; text-shadow: 0 0 3px #000, 0 0 3px #000; padding: 0; }
+  .tag::before { display: none; }
+  @media (max-width: 760px) { body { display: block; height: auto; } #map { height: 55vh; } aside { border: 0; } }
+</style>
+</head>
+<body>
+<div id="map" role="region" aria-label="Map of candidates"></div>
+<aside>
+  <h1>CampRadar</h1>
+  <label>Site <select id="site"></select></label>
+  <p id="meta">Loading…</p>
+  <div class="notice">Candidates, not confirmed. Analyst review required. Historical data.</div>
+  <fieldset id="when"><legend>Image</legend>
+    <label><input type="radio" name="w" value="before"> Before</label>
+    <label><input type="radio" name="w" value="after" checked> After</label>
+  </fieldset>
+  <h2>Ranked candidates</h2>
+  <ol id="list"></ol>
+  <section id="detail" aria-live="polite"></section>
+</aside>
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, text, attrs = {}) => {   // textContent only: place names come from OpenStreetMap
+  const n = document.createElement(tag);
+  if (text !== undefined) n.textContent = text;
+  for (const k in attrs) n.setAttribute(k, attrs[k]);
+  return n;
+};
+const svg = (tag, attrs, text) => {
+  const n = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const k in attrs) n.setAttribute(k, attrs[k]);
+  if (text !== undefined) n.textContent = text;
+  return n;
+};
+const day = s => new Date(s + 'T00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+const PARTS = { change: 'Strength of change', remote: 'Distance from villages', unexplained: 'Not explained by maps',
+                lasting: 'How long it lasted', cluster: 'Other changes within 500 m' };
+
+// where public reports place each site: [lat, lon, radius in metres]; written down before the detector was run
+const SITES = {
+  tsel: ['Tsel, Belarus, 2023'],
+  yelnya: ['Yelnya, Russia, 2021', 54.610, 33.178, 2000],
+  pogonovo: ['Pogonovo, Russia, 2021', 51.461, 39.163, 3000],
+  opuk: ['Opuk, occupied Crimea, 2021', 45.0301, 35.9551, 2000],
+  novoozerne: ['Novoozerne, occupied Crimea, 2021', 45.4000, 33.1541, 2000],
+};
+const asked = new URLSearchParams(location.search).get('site');
+const site = Object.hasOwn(SITES, asked) ? asked : 'tsel', base = site === 'tsel' ? '' : `sites/${site}/`;
+for (const k in SITES) { const o = el('option', SITES[k][0], { value: k }); o.selected = k === site; $('site').append(o); }
+$('site').onchange = e => { location.search = '?site=' + e.target.value; };
+
+const map = L.map('map');
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution:
+  '&copy; OpenStreetMap contributors | Contains modified Copernicus Sentinel data | &copy; ESA WorldCover 2021' }).addTo(map);
+
+function chart(p) {
+  const W = 360, H = 170, L0 = 30, R = 10, T = 12, B = 24;
+  const t = s => Date.parse(s + 'T00:00Z'), pts = p.timeline;
+  const t0 = t(pts[0][0]), t1 = t(pts[pts.length - 1][0]);
+  const x = s => L0 + (t(s) - t0) / (t1 - t0 || 1) * (W - L0 - R), y = v => T + (1 - Math.max(0, Math.min(1, v))) * (H - T - B);
+  const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img',
+    'aria-label': `Vegetation index from ${day(pts[0][0])} to ${day(pts[pts.length - 1][0])}. Values are in the table below.` });
+  const a = x(p.first_seen), b = x(p.last_seen);
+  root.append(svg('rect', { x: a, y: T, width: b - a, height: H - T - B, fill: 'var(--band)' }));
+  root.append(svg('text', { x: a + 4, y: T + 12 }, 'changed'));
+  for (const v of [0, 0.5, 1]) {
+    root.append(svg('line', { x1: L0, x2: W - R, y1: y(v), y2: y(v), stroke: 'var(--grid)' }));
+    root.append(svg('text', { x: L0 - 6, y: y(v) + 4, 'text-anchor': 'end' }, v));
+  }
+  root.append(svg('text', { x: L0, y: H - 6 }, day(pts[0][0])));
+  root.append(svg('text', { x: W - R, y: H - 6, 'text-anchor': 'end' }, day(pts[pts.length - 1][0])));
+  root.append(svg('polyline', { points: pts.map(q => `${x(q[0])},${y(q[1])}`).join(' '), fill: 'none',
+    stroke: 'var(--series)', 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+  const cross = svg('line', { y1: T, y2: H - B, stroke: 'var(--ink2)', visibility: 'hidden' });
+  const dot = svg('circle', { r: 4, fill: 'var(--series)', stroke: 'var(--surface)', 'stroke-width': 2, visibility: 'hidden' });
+  const tip = svg('text', { y: H - B - 6, visibility: 'hidden', style: 'fill:var(--ink)' });
+  root.append(cross, dot, tip);
+  root.addEventListener('pointermove', ev => {
+    const px = (ev.clientX - root.getBoundingClientRect().left) / root.getBoundingClientRect().width * W;
+    const q = pts.reduce((m, c) => Math.abs(x(c[0]) - px) < Math.abs(x(m[0]) - px) ? c : m);
+    const cx = x(q[0]), right = cx > W * 0.65;
+    cross.setAttribute('x1', cx); cross.setAttribute('x2', cx);
+    dot.setAttribute('cx', cx); dot.setAttribute('cy', y(q[1]));
+    tip.setAttribute('x', cx + (right ? -8 : 8)); tip.setAttribute('text-anchor', right ? 'end' : 'start');
+    tip.textContent = `${day(q[0])}: ${q[1].toFixed(2)}`;
+    for (const n of [cross, dot, tip]) n.setAttribute('visibility', 'visible');
+  });
+  root.addEventListener('pointerleave', () => { for (const n of [cross, dot, tip]) n.setAttribute('visibility', 'hidden'); });
+  return root;
+}
+
+function detail(p, rank, weights) {
+  const box = $('detail');
+  box.replaceChildren(el('h2', `Candidate ${rank}: vegetation index over time`), chart(p));
+  box.append(el('p', `Changed by ${day(p.first_seen)}, ` + (p.still_there ? `still changed on the last clear image (${day(p.last_seen)}).`
+    : `last unbroken sighting ${day(p.last_seen)}.`)));
+  box.append(el('h2', `Score ${p.score.toFixed(2)} of 1`));
+  for (const k in PARTS) {
+    const row = el('div', undefined, { class: 'row' }), bar = el('span', undefined, { class: 'bar' }), fill = el('i');
+    fill.style.width = p.parts[k] / weights[k] * 100 + '%';
+    bar.append(fill);
+    row.append(el('span', PARTS[k]), bar, el('span', `${p.parts[k].toFixed(2)} / ${weights[k]}`, { class: 'num' }));
+    box.append(row);
+  }
+  box.append(el('h2', 'Map checks'));
+  box.append(el('p', 'Ordinary explanation: ' + (p.maps_checked ? 'none found' : 'not fully checked, a map was unavailable')));
+  box.append(el('p', 'Military area in OpenStreetMap: ' + (p.military_area || 'no')));
+  box.append(el('p', 'Nearest village: ' + (p.village_m === null ? 'unknown' : (p.village_m / 1000).toFixed(1) + ' km')));
+  box.append(el('p', `Area ${p.area_ha} ha, at ${p.lat}, ${p.lon}`));
+  const more = el('details'), table = el('table'), head = el('tr');
+  head.append(el('th', 'Date', { scope: 'col' }), el('th', 'NDVI', { scope: 'col' }));
+  table.append(head);
+  for (const [d, v] of p.timeline) { const tr = el('tr'); tr.append(el('td', d), el('td', v.toFixed(2))); table.append(tr); }
+  more.append(el('summary', 'Values as a table'), table);
+  box.append(more);
+}
+
+fetch(base + 'results.json', { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(data => {
+  const m = data.meta, layers = {};
+  for (const w of ['before', 'after']) layers[w] = L.imageOverlay(base + w + '.png', m.image_bounds);
+  const show = w => { for (const k in layers) layers[k].remove(); layers[w].addTo(map).bringToBack(); };
+  $('when').addEventListener('change', e => show(e.target.value));
+  map.fitBounds(m.image_bounds);
+  show('after');
+  const [, lat, lon, radius] = SITES[site];
+  if (radius) L.circle([lat, lon], { radius, color: '#fff', weight: 2, dashArray: '6 6', fill: false }).bindTooltip('Reported location').addTo(map);
+  $('meta').textContent = `Sentinel-2, ${m.area_km2} km², ${m.seen_pct}% seen, ${m.explained_away} other changes explained by maps and removed. Before ${m.before.join(' to ')}, after ${m.after.join(' to ')}, tracked until ${m.track_until}.`
+    + (m.osm && m.worldcover ? '' : ' Warning: some map checks were unavailable.')
+    + (m.seen_pct < 50 ? ' Warning: clouds hid most of the area, an empty list proves nothing.' : '');
+  if (!data.features.length) $('list').append(el('li', 'No candidates found.'));
+  data.features.forEach((f, i) => {
+    const p = f.properties, rank = i + 1;
+    const shape = L.geoJSON(f, { style: { color: '#ff9d00', weight: 2, fillOpacity: 0 } }).addTo(map);
+    shape.bindTooltip(String(rank), { permanent: true, direction: 'right', className: 'tag' });
+    const b = el('button', `${rank}. Score ${p.score.toFixed(2)}`, { type: 'button', 'aria-pressed': 'false' });
+    b.append(el('small', `${p.area_ha} ha, ${day(p.first_seen)} to ${day(p.last_seen)}` + (p.military_area ? ', military area' : '')));
+    const pick = zoom => {
+      for (const o of document.querySelectorAll('#list button')) o.setAttribute('aria-pressed', o === b);
+      detail(p, rank, m.weights);
+      if (zoom) map.setView(shape.getBounds().getCenter(), 16);
+    };
+    b.onclick = () => pick(true);
+    shape.on('click', () => pick(false));
+    const li = el('li'); li.append(b); $('list').append(li);
+    if (!i) pick(false);
+  });
+}).catch(err => { $('meta').textContent = `Could not load results.json (${err.message}). Run camp_radar.py and open this page over http.`; });
+</script>
+</body>
+</html>
