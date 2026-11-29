@@ -47,7 +47,7 @@ Comparing with the same season one year earlier removes most farming changes. At
 | Part of the score | Weight | Highest when |
 |---|---|---|
 | Change | 0.30 | the ground changed strongly |
-| Remote | 0.20 | the nearest settlement is 5 km away or more |
+| Remote | 0.20 | no settlement in OpenStreetMap within about 5 km |
 | Unexplained | 0.20 | both maps were checked and neither explains it |
 | Lasting | 0.20 | it lasted 90 days or more |
 | Cluster | 0.10 | three or more other candidates lie within 500 m |
@@ -86,7 +86,7 @@ The best false candidate in Poland scores higher than the second candidate at Ts
 
 - **Clouds.** Optical images cannot see through them. Sentinel-1 radar would be the next step.
 - **Bare or already worn ground.** The rule needs vegetation to disappear, so it can miss vehicles parked on existing hardstanding. This may be why Novoozerne was missed, but we did not confirm it.
-- **Remote score.** If there is no settlement in the search area, which reaches about 5.5 km past the box, the remote part is 0 when it should be highest. This lowers every score at Opuk by 0.20. It does not change their order.
+- **Size limit.** Changes above 20 ha are dropped so that large farm fields do not flood the list. At Opuk this removed the main field, one 75 ha change; only its edges and tracks are listed.
 - **Map dates.** OpenStreetMap is as it is today and WorldCover is from 2021. A field or building added later can wrongly explain an older change.
 - **Power line and railway rule.** It was added after we saw two false candidates at Tsel.
 - **Missing year.** This Sentinel-2 collection had no 2022 scenes when we checked.
